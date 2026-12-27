@@ -48,8 +48,9 @@ jobs:
           GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REELS_COUNT: ${{ github.event.inputs.reels_count || '1' }}
+          REELS_COUNT: ${{ github.event.inputs.reels_count || '2' }}
           FORCE_PRODI: ${{ github.event.inputs.force_prodi || '' }}
           AUTO_PUBLISH: ${{ github.event.inputs.auto_publish || 'true' }}
           MAX_TOTAL_VIDEOS: "300"
-        run: python generate_video_reels_v50.py
+          MONTHLY_AUTO_RESET: "true"
+        run: python generate_video_reels_v51.py
