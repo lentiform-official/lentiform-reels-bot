@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """
-Lentiform Auto Reels Producer — GitHub Releases Edition (100% Free, Zero Credit Card)
+Lentiform Auto Reels Producer — GitHub Releases Edition v2.3 (100% Free, Zero Credit Card)
 - Rotates Gemini API keys from GEMINI_API_KEYS secret (supports 10+ keys)
 - Uses active 2026 free-tier Gemini models + automatic ListModels discovery fallback
 - Generates realistic 3D cinematic medical visuals via Cloudflare Workers AI (optional) or Pollinations FLUX (free)
-- Synthesizes natural Indonesian voice via Microsoft Edge Neural TTS (ArdiNeural / GadisNeural)
+- Synthesizes ultra-natural human Indonesian voice via:
+    1) Gemini 3.8 Flash-Lite TTS / Gemini 3.8 Flash TTS / Gemini 2.5 Flash TTS (using GEMINI_API_KEYS — studio human voice!)
+    2) Edge Neural TTS fallback (if Gemini TTS hits rate limit)
+    3) Direct HTTP Google TTS last-resort fallback (pipeline never crashes on IP block)
 - Renders crisp 720x1280 9:16 MP4 with smooth Ken Burns camera motion + dynamic TikTok-style subtitles via FFmpeg
 - Uploads MP4 + poster JPG directly to GitHub Releases using built-in GITHUB_TOKEN
 - Saves metadata + Mini-Quiz to Firestore `lentiform_reels`
@@ -22,6 +25,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import wave
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -35,21 +39,24 @@ PRODI_META = {
         "label": "Kedokteran",
         "audience": "mahasiswa Kedokteran (preklinik dan klinik)",
         "accent": "#38BDF8",
-        "voice_pool": ["id-ID-ArdiNeural", "id-ID-GadisNeural"],
+        "gemini_voices": ["Kore", "Puck", "Aoede", "Charon", "Zephyr"],
+        "edge_voices": ["id-ID-ArdiNeural", "id-ID-GadisNeural"],
         "style_hint": "cinematic 3D medical visualization, Pixar-meets-Kurzgesagt realistic lighting, dramatic volumetric rim light, clean anatomical accuracy, dark studio depth of field, 8k render, NO text, NO letters, NO watermark"
     },
     "kedokteran-gigi": {
         "label": "Kedokteran Gigi",
         "audience": "mahasiswa Kedokteran Gigi",
         "accent": "#2DD4BF",
-        "voice_pool": ["id-ID-GadisNeural", "id-ID-ArdiNeural"],
+        "gemini_voices": ["Aoede", "Kore", "Zephyr", "Puck"],
+        "edge_voices": ["id-ID-GadisNeural", "id-ID-ArdiNeural"],
         "style_hint": "cinematic 3D dental and oral biology visualization, translucent glossy enamel and clinical macro lighting, Pixar-level realistic 3D shading, dark navy studio background, 8k render, NO text, NO letters, NO watermark"
     },
     "kedokteran-hewan": {
         "label": "Kedokteran Hewan",
         "audience": "mahasiswa Kedokteran Hewan",
         "accent": "#34D399",
-        "voice_pool": ["id-ID-ArdiNeural", "id-ID-GadisNeural"],
+        "gemini_voices": ["Puck", "Charon", "Kore", "Aoede"],
+        "edge_voices": ["id-ID-ArdiNeural", "id-ID-GadisNeural"],
         "style_hint": "cinematic 3D veterinary medicine and wildlife biology visualization, warm Pixar-level realistic animal and cellular 3D rendering, soft volumetric light, dark studio background, 8k render, NO text, NO letters, NO watermark"
     }
 }
@@ -62,6 +69,12 @@ GEMINI_MODELS = [
     "gemini-3.1-flash-lite",
     "gemini-helium",
     "gemini-2.5-flash-lite"
+]
+
+GEMINI_TTS_MODELS = [
+    "gemini-3.8-flash-lite-tts",
+    "gemini-3.8-flash-tts",
+    "gemini-2.5-flash-preview-tts"
 ]
 
 
@@ -128,7 +141,7 @@ def ensure_github_release(repo: str, token: str, tag: str) -> dict:
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
-        "User-Agent": "LentiformReelsBot/2.2",
+        "User-Agent": "LentiformReelsBot/2.3",
         "X-GitHub-Api-Version": "2022-11-28"
     }
     get_url = f"https://api.github.com/repos/{repo}/releases/tags/{urllib.parse.quote(tag)}"
@@ -163,7 +176,7 @@ def upload_github_asset(repo: str, token: str, release_id: int, file_path: Path,
     req.add_header("Authorization", f"Bearer {token}")
     req.add_header("Accept", "application/vnd.github+json")
     req.add_header("Content-Type", content_type)
-    req.add_header("User-Agent", "LentiformReelsBot/2.2")
+    req.add_header("User-Agent", "LentiformReelsBot/2.3")
     req.add_header("X-GitHub-Api-Version", "2022-11-28")
     with urllib.request.urlopen(req, timeout=120) as resp:
         res = json.loads(resp.read().decode("utf-8"))
@@ -174,7 +187,6 @@ def upload_github_asset(repo: str, token: str, release_id: int, file_path: Path,
 
 
 def discover_available_models(api_key: str) -> list:
-    """Auto-discover active text-generation models for this API key if preset models change."""
     url = f"https://generativelanguage.googleapis.com/v1beta/models?key={urllib.parse.quote(api_key)}&pageSize=50"
     try:
         _, data = http_json(url, payload=None, method="GET", timeout=20)
@@ -240,7 +252,7 @@ def call_gemini_bank(keys, prompt):
                     errors_seen.append(f"Key#{key_num} {model}: HTTP {status}")
                     continue
                 result = extract_json_text(data)
-                print(f"   -> Berhasil memakai Key#{key_num} ({model})")
+                print(f"   -> Skrip berhasil dibuat memakai Key#{key_num} ({model})")
                 return result
             except urllib.error.HTTPError as err:
                 body = ""
@@ -310,7 +322,7 @@ def generate_scene_image(prompt_en, out_path: Path, accent="#38BDF8"):
     poll_url = f"https://image.pollinations.ai/prompt/{encoded}?width=720&height=1280&model=flux&nologo=true&seed={seed}"
     for attempt in range(3):
         try:
-            req = urllib.request.Request(poll_url, headers={"User-Agent": "LentiformReelsBot/2.2"})
+            req = urllib.request.Request(poll_url, headers={"User-Agent": "LentiformReelsBot/2.3"})
             with urllib.request.urlopen(req, timeout=80) as resp:
                 raw = resp.read()
                 if len(raw) > 8000:
@@ -319,7 +331,7 @@ def generate_scene_image(prompt_en, out_path: Path, accent="#38BDF8"):
                     return "pollinations-flux"
         except Exception as exc:
             print(f"[WARN] Pollinations attempt {attempt + 1} gagal: {exc}")
-            time.sleep(4)
+            time.sleep(3)
 
     # 3. Last-resort clean atmospheric studio backdrop (never crashes pipeline)
     make_fallback_backdrop(out_path, accent)
@@ -364,20 +376,171 @@ def make_fallback_backdrop(path: Path, accent="#38BDF8"):
     img.save(path, format="JPEG", quality=90)
 
 
-async def synth_scene_voice(text: str, voice: str, mp3_path: Path):
-    communicate = edge_tts.Communicate(text=text, voice=voice, rate="+5%")
-    word_events = []
-    with open(mp3_path, "wb") as audio_file:
-        async for chunk in communicate.stream():
-            if chunk["type"] == "audio":
-                audio_file.write(chunk["data"])
-            elif chunk["type"] == "WordBoundary":
-                word_events.append({
-                    "offset": chunk["offset"] / 10_000_000.0,
-                    "duration": chunk["duration"] / 10_000_000.0,
-                    "text": chunk["text"]
-                })
-    return word_events
+def save_gemini_audio_to_mp3(raw_audio: bytes, mime_type: str, mp3_path: Path):
+    """Converts Gemini TTS output (RIFF WAV or raw 24kHz 16-bit PCM) into clean 44.1kHz stereo MP3."""
+    wav_path = mp3_path.with_suffix(".wav")
+    if raw_audio[:4] == b"RIFF":
+        wav_path.write_bytes(raw_audio)
+    else:
+        rate = 24000
+        m = re.search(r"rate=(\d+)", str(mime_type or ""))
+        if m:
+            rate = int(m.group(1))
+        with wave.open(str(wav_path), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(rate)
+            wf.writeframes(raw_audio)
+
+    subprocess.run([
+        "ffmpeg", "-y", "-loglevel", "warning",
+        "-i", str(wav_path),
+        "-c:a", "libmp3lame", "-b:a", "128k", "-ar", "44100", "-ac", "2",
+        str(mp3_path)
+    ], check=True)
+    try:
+        wav_path.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def synth_via_gemini_tts(keys, text: str, voice_name: str, mp3_path: Path):
+    """Primary TTS: Google Gemini 3.8 / 2.5 Studio Human Voice (uses user's existing GEMINI_API_KEYS)."""
+    start = random.randrange(len(keys))
+    for ki in range(len(keys)):
+        key_num = (start + ki) % len(keys) + 1
+        key = keys[(start + ki) % len(keys)]
+
+        for model in GEMINI_TTS_MODELS:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={urllib.parse.quote(key)}"
+            voice_configs = [
+                {"prebuiltVoiceConfig": {"voiceName": voice_name}},
+                {"voice": voice_name}
+            ]
+            for vcfg in voice_configs:
+                payload = {
+                    "contents": [{"role": "user", "parts": [{"text": text}]}],
+                    "generationConfig": {
+                        "responseModalities": ["AUDIO"],
+                        "speechConfig": {
+                            "voiceConfig": vcfg
+                        }
+                    }
+                }
+                try:
+                    status, data = http_json(url, payload, timeout=75)
+                    if status != 200:
+                        continue
+                    parts = (((data.get("candidates") or [{}])[0]).get("content") or {}).get("parts") or []
+                    for p in parts:
+                        inline = p.get("inlineData") or p.get("inline_data")
+                        if inline and inline.get("data"):
+                            raw_bytes = base64.b64decode(inline["data"])
+                            if len(raw_bytes) > 1000:
+                                mime = inline.get("mimeType") or inline.get("mime_type") or ""
+                                save_gemini_audio_to_mp3(raw_bytes, mime, mp3_path)
+                                return f"gemini-tts:{model}:{voice_name}"
+                except urllib.error.HTTPError as err:
+                    body = ""
+                    try:
+                        body = err.read().decode("utf-8", errors="ignore")[:160].replace("\n", " ")
+                    except Exception:
+                        pass
+                    print(f"[WARN] Gemini TTS Key#{key_num} {model}: HTTP {err.code} {body}")
+                    if err.code == 400 and ("voice" in body.lower() or "prebuilt" in body.lower()):
+                        continue
+                    if err.code in (403, 429):
+                        break
+                    break
+                except Exception as exc:
+                    print(f"[WARN] Gemini TTS Key#{key_num} {model}: {exc}")
+                    break
+    return None
+
+
+async def synth_via_edge_tts(text: str, edge_voices: list, mp3_path: Path):
+    """Fallback #1: Microsoft Edge Neural TTS (retries both Indonesian voices)."""
+    for v in edge_voices:
+        for attempt in range(2):
+            try:
+                communicate = edge_tts.Communicate(text=text, voice=v, rate="+5%")
+                word_events = []
+                with open(mp3_path, "wb") as audio_file:
+                    async for chunk in communicate.stream():
+                        if chunk["type"] == "audio":
+                            audio_file.write(chunk["data"])
+                        elif chunk["type"] == "WordBoundary":
+                            word_events.append({
+                                "offset": chunk["offset"] / 10_000_000.0,
+                                "duration": chunk["duration"] / 10_000_000.0,
+                                "text": chunk["text"]
+                            })
+                if mp3_path.exists() and mp3_path.stat().st_size > 1000:
+                    return f"edge-tts:{v}", word_events
+            except Exception as exc:
+                print(f"[WARN] Edge TTS {v} attempt {attempt + 1} gagal: {exc}")
+                await asyncio.sleep(1.5)
+    return None, []
+
+
+def synth_via_google_http_tts(text: str, mp3_path: Path):
+    """Fallback #2 (zero-dependency safety net): Direct Google Translate Indonesian TTS."""
+    raw_parts = re.split(r"(?<=[.!?,;])\s+", text.strip())
+    chunks = []
+    cur = ""
+    for p in raw_parts:
+        if len(cur) + len(p) + 1 <= 175:
+            cur = f"{cur} {p}".strip()
+        else:
+            if cur:
+                chunks.append(cur)
+            cur = p[:175]
+    if cur:
+        chunks.append(cur)
+
+    seg_files = []
+    for i, ch in enumerate(chunks):
+        q = urllib.parse.quote(ch)
+        url = f"https://translate.google.com/translate_tts?ie=UTF-8&tl=id&client=tw-ob&q={q}"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        seg = mp3_path.with_name(f"{mp3_path.stem}_seg{i}.mp3")
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            seg.write_bytes(resp.read())
+        seg_files.append(seg)
+
+    if len(seg_files) == 1:
+        seg_files[0].replace(mp3_path)
+    else:
+        lst = mp3_path.with_suffix(".txt")
+        lst.write_text("\n".join(f"file '{s.resolve()}'" for s in seg_files), encoding="utf-8")
+        subprocess.run([
+            "ffmpeg", "-y", "-loglevel", "warning",
+            "-f", "concat", "-safe", "0", "-i", str(lst),
+            "-c:a", "libmp3lame", "-b:a", "128k", "-ar", "44100", "-ac", "2",
+            str(mp3_path)
+        ], check=True)
+        lst.unlink(missing_ok=True)
+        for s in seg_files:
+            s.unlink(missing_ok=True)
+    return "google-http-tts:id"
+
+
+async def synth_scene_voice(keys, text: str, gemini_voice: str, edge_voices: list, mp3_path: Path):
+    # 1. Primary: Gemini 3.8 / 2.5 Studio Human Voice (most natural & never IP-blocked by Microsoft!)
+    provider = synth_via_gemini_tts(keys, text, gemini_voice, mp3_path)
+    if provider:
+        return provider, []
+
+    # 2. Fallback #1: Edge Neural TTS
+    print("[INFO] Gemini TTS sedang penuh, mencoba Edge Neural TTS...")
+    provider, words = await synth_via_edge_tts(text, edge_voices, mp3_path)
+    if provider:
+        return provider, words
+
+    # 3. Fallback #2: Google HTTP TTS (anti-gagal)
+    print("[INFO] Edge TTS dibatasi jaringan, memakai Google Indonesian TTS fallback...")
+    provider = synth_via_google_http_tts(text, mp3_path)
+    return provider, []
 
 
 def probe_duration(media_path: Path) -> float:
@@ -426,6 +589,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     cursor = 0.0
     for sc in scenes_timing:
         dur = sc["duration"]
+        speech_dur = max(1.5, dur - 0.30)
         kicker = sc.get("highlight") or sc.get("kicker") or ""
         if kicker:
             lines.append(
@@ -451,15 +615,18 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     )
         else:
             all_words = sc["narration"].split()
-            chunk_size = 5
+            chunk_size = 4
             chunks = [" ".join(all_words[i:i + chunk_size]) for i in range(0, len(all_words), chunk_size)]
-            step = dur / max(1, len(chunks))
-            for idx, txt in enumerate(chunks):
-                t0 = cursor + idx * step
-                t1 = cursor + (idx + 1) * step
+            weights = [max(4, len(c) + (6 if c.endswith((".", "!", "?")) else (3 if c.endswith(",") else 0))) for c in chunks]
+            total_w = sum(weights) or 1
+            t_cur = cursor + 0.06
+            for txt, w in zip(chunks, weights):
+                seg_dur = speech_dur * (w / total_w)
+                t_next = min(cursor + dur - 0.04, t_cur + seg_dur)
                 lines.append(
-                    f"Dialogue: 1,{ass_time(t0)},{ass_time(t1)},Caption,,0,0,0,,{ass_escape(txt)}"
+                    f"Dialogue: 1,{ass_time(t_cur)},{ass_time(t_next)},Caption,,0,0,0,,{ass_escape(txt)}"
                 )
+                t_cur = t_next
         cursor += dur
 
     ass_path.write_text("\n".join(lines), encoding="utf-8")
@@ -576,8 +743,10 @@ async def produce_one_reel(db, repo, gh_token, release_id, keys, prodi_id, recen
     scenes_raw = scenes_raw[:4]
 
     accent = raw.get("accent") if re.match(r"^#[0-9A-Fa-f]{6}$", str(raw.get("accent") or "")) else meta["accent"]
-    voice = random.choice(meta["voice_pool"])
+    gemini_voice = random.choice(meta["gemini_voices"])
+    edge_voices = meta["edge_voices"]
     reel_id = f"reel_{prodi_id.replace('-', '_')}_{int(time.time())}"
+    used_voice_label = f"gemini-tts:{gemini_voice}"
 
     with tempfile.TemporaryDirectory() as tmp:
         work_dir = Path(tmp)
@@ -589,13 +758,15 @@ async def produce_one_reel(db, repo, gh_token, release_id, keys, prodi_id, recen
             if not narration:
                 continue
 
-            print(f"[STEP 2/5] Adegan {idx + 1}/{len(scenes_raw)}: Render gambar realistis + suara natural ({voice})...")
+            print(f"[STEP 2/5] Adegan {idx + 1}/{len(scenes_raw)}: Render gambar 3D + suara natural manusia ({gemini_voice})...")
             img_path = work_dir / f"scene_{idx}.jpg"
             aud_path = work_dir / f"scene_{idx}.mp3"
 
-            provider = generate_scene_image(img_prompt, img_path, accent)
-            words = await synth_scene_voice(narration, voice, aud_path)
-            dur = probe_duration(aud_path) + 0.35
+            img_provider = generate_scene_image(img_prompt, img_path, accent)
+            tts_provider, words = await synth_scene_voice(keys, narration, gemini_voice, edge_voices, aud_path)
+            used_voice_label = tts_provider
+            dur = probe_duration(aud_path) + 0.30
+            print(f"   -> Adegan {idx + 1} selesai: gambar={img_provider}, suara={tts_provider}, durasi={dur:.1f} dtk")
 
             scenes_timing.append({
                 "kicker": str(sc.get("kicker") or raw.get("topic") or meta["label"]).strip()[:36],
@@ -605,7 +776,7 @@ async def produce_one_reel(db, repo, gh_token, release_id, keys, prodi_id, recen
                 "audio_path": aud_path,
                 "words": words,
                 "duration": dur,
-                "img_provider": provider
+                "img_provider": img_provider
             })
 
         if len(scenes_timing) < 3:
@@ -647,7 +818,7 @@ async def produce_one_reel(db, repo, gh_token, release_id, keys, prodi_id, recen
             "videoUrl": video_url,
             "posterUrl": poster_url,
             "durationSec": total_dur,
-            "voice": voice,
+            "voice": used_voice_label,
             "narrationSummary": " ".join(s["narration"] for s in scenes_timing),
             "quiz": quiz,
             "status": "published" if auto_pub else "draft",
