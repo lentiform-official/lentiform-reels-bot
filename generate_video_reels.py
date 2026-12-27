@@ -2,12 +2,12 @@
 """
 Lentiform Auto Reels Producer — GitHub Releases Edition (100% Free, Zero Credit Card)
 - Rotates Gemini API keys from GEMINI_API_KEYS secret (supports 10+ keys)
-- Generates realistic 3D cinematic medical visuals via Cloudflare Workers AI (optional) or Pollinations FLUX (free, no key)
+- Uses active 2026 free-tier Gemini models + automatic ListModels discovery fallback
+- Generates realistic 3D cinematic medical visuals via Cloudflare Workers AI (optional) or Pollinations FLUX (free)
 - Synthesizes natural Indonesian voice via Microsoft Edge Neural TTS (ArdiNeural / GadisNeural)
 - Renders crisp 720x1280 9:16 MP4 with smooth Ken Burns camera motion + dynamic TikTok-style subtitles via FFmpeg
-- Uploads MP4 + poster JPG directly to GitHub Releases using built-in GITHUB_TOKEN (zero extra storage secrets)
+- Uploads MP4 + poster JPG directly to GitHub Releases using built-in GITHUB_TOKEN
 - Saves metadata + Mini-Quiz to Firestore `lentiform_reels`
-- Built-in safety cap (MAX_TOTAL_VIDEOS, default 300) so it never grows uncontrollably
 """
 
 import asyncio
@@ -55,9 +55,13 @@ PRODI_META = {
 }
 
 GEMINI_MODELS = [
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
-    "gemini-2.0-flash"
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-4-hydrogen",
+    "gemini-3.1-flash-lite",
+    "gemini-helium",
+    "gemini-2.5-flash-lite"
 ]
 
 
@@ -66,8 +70,18 @@ def parse_api_keys():
     if not raw:
         raise RuntimeError("Secret GEMINI_API_KEYS belum diatur di GitHub Secrets!")
     if raw.startswith("["):
-        return [str(k).strip() for k in json.loads(raw) if str(k).strip()]
-    return [k.strip() for k in re.split(r"[\n,;]+", raw) if k.strip()]
+        try:
+            items = json.loads(raw)
+            keys = [str(k).strip().strip('"').strip("'") for k in items if str(k).strip()]
+            if keys:
+                return keys
+        except Exception:
+            pass
+    parts = re.split(r"[\s,;]+", raw)
+    keys = [p.strip().strip('"').strip("'") for p in parts if len(p.strip().strip('"').strip("'")) >= 20]
+    if not keys:
+        raise RuntimeError("Format GEMINI_API_KEYS tidak valid — tidak ditemukan API key yang terbaca.")
+    return keys
 
 
 def pick_prodi():
@@ -114,7 +128,7 @@ def ensure_github_release(repo: str, token: str, tag: str) -> dict:
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
-        "User-Agent": "LentiformReelsBot/2.1",
+        "User-Agent": "LentiformReelsBot/2.2",
         "X-GitHub-Api-Version": "2022-11-28"
     }
     get_url = f"https://api.github.com/repos/{repo}/releases/tags/{urllib.parse.quote(tag)}"
@@ -149,7 +163,7 @@ def upload_github_asset(repo: str, token: str, release_id: int, file_path: Path,
     req.add_header("Authorization", f"Bearer {token}")
     req.add_header("Accept", "application/vnd.github+json")
     req.add_header("Content-Type", content_type)
-    req.add_header("User-Agent", "LentiformReelsBot/2.1")
+    req.add_header("User-Agent", "LentiformReelsBot/2.2")
     req.add_header("X-GitHub-Api-Version", "2022-11-28")
     with urllib.request.urlopen(req, timeout=120) as resp:
         res = json.loads(resp.read().decode("utf-8"))
@@ -159,12 +173,59 @@ def upload_github_asset(repo: str, token: str, release_id: int, file_path: Path,
         return dl_url
 
 
+def discover_available_models(api_key: str) -> list:
+    """Auto-discover active text-generation models for this API key if preset models change."""
+    url = f"https://generativelanguage.googleapis.com/v1beta/models?key={urllib.parse.quote(api_key)}&pageSize=50"
+    try:
+        _, data = http_json(url, payload=None, method="GET", timeout=20)
+        found = []
+        for m in data.get("models") or []:
+            methods = m.get("supportedGenerationMethods") or []
+            if "generateContent" not in methods:
+                continue
+            name = str(m.get("name") or "").replace("models/", "")
+            low = name.lower()
+            if not low.startswith("gemini-"):
+                continue
+            if any(skip in low for skip in ["embedding", "tts", "image", "audio", "live", "vision", "aqa", "robotics", "computer-use", "deep-research"]):
+                continue
+            found.append(name)
+        found.sort(key=lambda s: (0 if "flash" in s else (1 if "hydrogen" in s or "helium" in s else 2), s))
+        return found[:8]
+    except Exception:
+        return []
+
+
+def extract_json_text(data: dict) -> dict:
+    parts = data["candidates"][0]["content"]["parts"]
+    text = ""
+    for part in parts:
+        if isinstance(part, dict) and part.get("text") and not part.get("thought"):
+            text += part["text"]
+    if not text:
+        text = parts[0].get("text", "")
+    cleaned = re.sub(r"^```json\s*|\s*```$", "", text.strip(), flags=re.I)
+    m = re.search(r"\{[\s\S]*\}", cleaned)
+    if m:
+        cleaned = m.group(0)
+    return json.loads(cleaned)
+
+
 def call_gemini_bank(keys, prompt):
     start = random.randrange(len(keys))
-    last_err = "Tidak ada key aktif"
+    errors_seen = []
+
     for ki in range(len(keys)):
+        key_num = (start + ki) % len(keys) + 1
         key = keys[(start + ki) % len(keys)]
-        for model in GEMINI_MODELS:
+
+        model_queue = list(GEMINI_MODELS)
+        discovered_done = False
+        idx = 0
+
+        while idx < len(model_queue):
+            model = model_queue[idx]
+            idx += 1
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={urllib.parse.quote(key)}"
             payload = {
                 "contents": [{"role": "user", "parts": [{"text": prompt}]}],
@@ -176,15 +237,37 @@ def call_gemini_bank(keys, prompt):
             try:
                 status, data = http_json(url, payload, timeout=75)
                 if status != 200:
-                    last_err = f"HTTP {status}"
+                    errors_seen.append(f"Key#{key_num} {model}: HTTP {status}")
                     continue
-                text = data["candidates"][0]["content"]["parts"][0]["text"]
-                cleaned = re.sub(r"^```json\s*|\s*```$", "", text.strip(), flags=re.I)
-                return json.loads(cleaned)
-            except Exception as exc:
-                last_err = f"Key#{(start + ki) % len(keys) + 1} {model}: {exc}"
+                result = extract_json_text(data)
+                print(f"   -> Berhasil memakai Key#{key_num} ({model})")
+                return result
+            except urllib.error.HTTPError as err:
+                body = ""
+                try:
+                    body = err.read().decode("utf-8", errors="ignore")[:180].replace("\n", " ")
+                except Exception:
+                    pass
+                msg = f"Key#{key_num} {model}: HTTP {err.code} {body}".strip()
+                errors_seen.append(msg)
+                print(f"[WARN] {msg}")
+                if err.code == 403 or "API_KEY_INVALID" in body or "API key not valid" in body:
+                    break
+                if err.code == 404 and not discovered_done:
+                    discovered_done = True
+                    extra = [m for m in discover_available_models(key) if m not in model_queue]
+                    if extra:
+                        print(f"   -> Auto-discover model aktif: {', '.join(extra[:5])}")
+                        model_queue.extend(extra)
                 continue
-    raise RuntimeError(f"Semua key Bank API Gemini gagal: {last_err}")
+            except Exception as exc:
+                msg = f"Key#{key_num} {model}: {exc}"
+                errors_seen.append(msg)
+                print(f"[WARN] {msg}")
+                continue
+
+    summary = " | ".join(errors_seen[-4:]) if errors_seen else "Tidak ada key aktif"
+    raise RuntimeError(f"Semua key Bank API Gemini gagal: {summary}")
 
 
 def generate_scene_image(prompt_en, out_path: Path, accent="#38BDF8"):
@@ -227,7 +310,7 @@ def generate_scene_image(prompt_en, out_path: Path, accent="#38BDF8"):
     poll_url = f"https://image.pollinations.ai/prompt/{encoded}?width=720&height=1280&model=flux&nologo=true&seed={seed}"
     for attempt in range(3):
         try:
-            req = urllib.request.Request(poll_url, headers={"User-Agent": "LentiformReelsBot/2.1"})
+            req = urllib.request.Request(poll_url, headers={"User-Agent": "LentiformReelsBot/2.2"})
             with urllib.request.urlopen(req, timeout=80) as resp:
                 raw = resp.read()
                 if len(raw) > 8000:
@@ -258,7 +341,6 @@ def normalize_vertical_image(path: Path):
         img = img.crop((0, top, img.width, top + new_h))
     img = img.resize((target_w, target_h), Image.Resampling.LANCZOS)
 
-    # Subtle top & bottom gradient vignette for crisp white subtitles
     overlay = Image.new("RGBA", (target_w, target_h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
     for y in range(int(target_h * 0.56), target_h):
@@ -596,7 +678,6 @@ async def main():
 
     recent_titles = [d.to_dict().get("title") for d in existing_docs[:60] if d.to_dict().get("title")]
 
-    # Monthly release tag (e.g. reels-2026-12) so every release stays neat and well under GitHub's 1000-asset/release limit
     month_tag = f"reels-{datetime.now(timezone.utc).strftime('%Y-%m')}"
     rel = ensure_github_release(repo, gh_token, month_tag)
     release_id = int(rel["id"])
