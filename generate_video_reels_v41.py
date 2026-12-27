@@ -1698,6 +1698,7 @@ def render_vector_mp4(scenes_timing, hero: dict, prodi_meta: dict, work_dir: Pat
             "-i", str(sc["audio_path"]),
             "-c:v", "libx264", "-preset", "medium", "-crf", "22", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
+            "-af", "apad",
             "-shortest",
             str(clip_path),
         ]
