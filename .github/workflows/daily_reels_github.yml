@@ -65,4 +65,4 @@ jobs:
           FORCE_PRODI: ${{ github.event.inputs.force_prodi || '' }}
           AUTO_PUBLISH: ${{ github.event.inputs.auto_publish || 'true' }}
           MAX_TOTAL_VIDEOS: "300"
-        run: python generate_video_reels_v41.py
+        run: python generate_video_reels_v50.py
