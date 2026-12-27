@@ -1,26 +1,30 @@
 #!/usr/bin/env python3
 """
-Lentiform Auto Reels Producer — GitHub Releases Edition v2.3 (100% Free, Zero Credit Card)
+Lentiform Auto Reels Producer — GitHub Releases Edition v2.4 (100% Free, Zero Credit Card)
 - Rotates Gemini API keys from GEMINI_API_KEYS secret (supports 10+ keys)
 - Uses active 2026 free-tier Gemini models + automatic ListModels discovery fallback
-- Generates realistic 3D cinematic medical visuals via Cloudflare Workers AI (optional) or Pollinations FLUX (free)
+- Generates realistic 3D cinematic medical visuals via:
+    1) Cloudflare Workers AI (FLUX.1-schnell + SDXL-Lightning fallback) — FREE 10,000 Neurons/day (~170 images/day), NO credit card
+    2) Pollinations.ai Classic fallback (WAF-safe prompt sanitization + valid image verification)
 - Synthesizes ultra-natural human Indonesian voice via:
-    1) Gemini 3.8 Flash-Lite TTS / Gemini 3.8 Flash TTS / Gemini 2.5 Flash TTS (using GEMINI_API_KEYS — studio human voice!)
-    2) Edge Neural TTS fallback (if Gemini TTS hits rate limit)
-    3) Direct HTTP Google TTS last-resort fallback (pipeline never crashes on IP block)
-- Renders crisp 720x1280 9:16 MP4 with smooth Ken Burns camera motion + dynamic TikTok-style subtitles via FFmpeg
+    1) Gemini 3.8 / 2.5 Studio TTS (using GEMINI_API_KEYS)
+    2) Edge Neural TTS fallback
+    3) Direct HTTP Google TTS safety net
+- Renders crisp 720x1280 9:16 MP4 with smooth Ken Burns camera motion + clean auto-wrapped subtitles (never clipped!)
 - Uploads MP4 + poster JPG directly to GitHub Releases using built-in GITHUB_TOKEN
 - Saves metadata + Mini-Quiz to Firestore `lentiform_reels`
 """
 
 import asyncio
 import base64
+import io
 import json
 import os
 import random
 import re
 import subprocess
 import tempfile
+import textwrap
 import time
 import urllib.error
 import urllib.parse
@@ -41,7 +45,7 @@ PRODI_META = {
         "accent": "#38BDF8",
         "gemini_voices": ["Kore", "Puck", "Aoede", "Charon", "Zephyr"],
         "edge_voices": ["id-ID-ArdiNeural", "id-ID-GadisNeural"],
-        "style_hint": "cinematic 3D medical visualization, Pixar-meets-Kurzgesagt realistic lighting, dramatic volumetric rim light, clean anatomical accuracy, dark studio depth of field, 8k render, NO text, NO letters, NO watermark"
+        "style_hint": "cinematic 3D medical visualization, Pixar-meets-Kurzgesagt realistic lighting, dramatic volumetric rim light, clean anatomical accuracy, dark studio depth of field, ultra sharp render, NO text, NO letters, NO watermark"
     },
     "kedokteran-gigi": {
         "label": "Kedokteran Gigi",
@@ -49,7 +53,7 @@ PRODI_META = {
         "accent": "#2DD4BF",
         "gemini_voices": ["Aoede", "Kore", "Zephyr", "Puck"],
         "edge_voices": ["id-ID-GadisNeural", "id-ID-ArdiNeural"],
-        "style_hint": "cinematic 3D dental and oral biology visualization, translucent glossy enamel and clinical macro lighting, Pixar-level realistic 3D shading, dark navy studio background, 8k render, NO text, NO letters, NO watermark"
+        "style_hint": "cinematic 3D dental and oral biology visualization, translucent glossy enamel and clinical macro lighting, Pixar-level realistic 3D shading, dark navy studio background, ultra sharp render, NO text, NO letters, NO watermark"
     },
     "kedokteran-hewan": {
         "label": "Kedokteran Hewan",
@@ -57,7 +61,7 @@ PRODI_META = {
         "accent": "#34D399",
         "gemini_voices": ["Puck", "Charon", "Kore", "Aoede"],
         "edge_voices": ["id-ID-ArdiNeural", "id-ID-GadisNeural"],
-        "style_hint": "cinematic 3D veterinary medicine and wildlife biology visualization, warm Pixar-level realistic animal and cellular 3D rendering, soft volumetric light, dark studio background, 8k render, NO text, NO letters, NO watermark"
+        "style_hint": "cinematic 3D veterinary medicine and wildlife biology visualization, warm Pixar-level realistic animal and cellular 3D rendering, soft volumetric light, dark studio background, ultra sharp render, NO text, NO letters, NO watermark"
     }
 }
 
@@ -141,7 +145,7 @@ def ensure_github_release(repo: str, token: str, tag: str) -> dict:
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
-        "User-Agent": "LentiformReelsBot/2.3",
+        "User-Agent": "LentiformReelsBot/2.4",
         "X-GitHub-Api-Version": "2022-11-28"
     }
     get_url = f"https://api.github.com/repos/{repo}/releases/tags/{urllib.parse.quote(tag)}"
@@ -176,7 +180,7 @@ def upload_github_asset(repo: str, token: str, release_id: int, file_path: Path,
     req.add_header("Authorization", f"Bearer {token}")
     req.add_header("Accept", "application/vnd.github+json")
     req.add_header("Content-Type", content_type)
-    req.add_header("User-Agent", "LentiformReelsBot/2.3")
+    req.add_header("User-Agent", "LentiformReelsBot/2.4")
     req.add_header("X-GitHub-Api-Version", "2022-11-28")
     with urllib.request.urlopen(req, timeout=120) as resp:
         res = json.loads(resp.read().decode("utf-8"))
@@ -282,58 +286,114 @@ def call_gemini_bank(keys, prompt):
     raise RuntimeError(f"Semua key Bank API Gemini gagal: {summary}")
 
 
-def generate_scene_image(prompt_en, out_path: Path, accent="#38BDF8"):
-    cf_account = (os.environ.get("CF_ACCOUNT_ID") or "").strip()
-    cf_ai_token = (os.environ.get("CF_AI_API_TOKEN") or "").strip()
+def is_valid_image_bytes(raw: bytes) -> bool:
+    if not raw or len(raw) < 6000:
+        return False
+    try:
+        with Image.open(io.BytesIO(raw)) as im:
+            im.verify()
+        return True
+    except Exception:
+        return False
 
-    # 1. Optional Primary: Cloudflare Workers AI — FLUX.1-schnell (Free 10,000 Neurons/day, NO credit card)
-    if cf_account and cf_ai_token:
-        url = f"https://api.cloudflare.com/client/v4/accounts/{cf_account}/ai/run/@cf/black-forest-labs/flux-1-schnell"
-        payload = {
-            "prompt": prompt_en,
-            "num_steps": 6,
-            "width": 768,
-            "height": 1280
-        }
+
+def generate_via_cloudflare_ai(prompt_en: str, out_path: Path):
+    cf_account = (os.environ.get("CF_ACCOUNT_ID") or os.environ.get("CLOUDFLARE_ACCOUNT_ID") or "").strip()
+    cf_ai_token = (os.environ.get("CF_AI_API_TOKEN") or os.environ.get("CLOUDFLARE_API_TOKEN") or "").strip()
+    if not cf_account or not cf_ai_token:
+        return None
+
+    # Note: flux-1-schnell ONLY accepts `prompt` and `steps` (sending width/height causes 400 on CF Workers AI!)
+    attempts = [
+        ("@cf/black-forest-labs/flux-1-schnell", {"prompt": prompt_en[:1800], "steps": 6}, "cloudflare-flux-schnell"),
+        ("@cf/black-forest-labs/flux-1-schnell", {"prompt": prompt_en[:1800], "num_steps": 6}, "cloudflare-flux-schnell"),
+        ("@cf/bytedance/stable-diffusion-xl-lightning", {"prompt": prompt_en[:1800], "num_steps": 4, "width": 768, "height": 1280}, "cloudflare-sdxl-lightning"),
+        ("@cf/lykon/dreamshaper-8-lcm", {"prompt": prompt_en[:1800], "num_steps": 6, "width": 768, "height": 1280}, "cloudflare-dreamshaper"),
+    ]
+
+    for model_id, payload, label in attempts:
+        url = f"https://api.cloudflare.com/client/v4/accounts/{cf_account}/ai/run/{model_id}"
         try:
             req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), method="POST")
             req.add_header("Authorization", f"Bearer {cf_ai_token}")
             req.add_header("Content-Type", "application/json")
+            req.add_header("User-Agent", "LentiformReelsBot/2.4")
             with urllib.request.urlopen(req, timeout=90) as resp:
                 raw = resp.read()
-                ctype = resp.headers.get("Content-Type", "")
-                if "application/json" in ctype:
-                    obj = json.loads(raw.decode("utf-8"))
+                ctype = (resp.headers.get("Content-Type") or "").lower()
+                img_bytes = None
+                if "application/json" in ctype or raw[:1] == b"{":
+                    obj = json.loads(raw.decode("utf-8", errors="ignore"))
                     b64 = (obj.get("result") or {}).get("image")
                     if b64:
-                        out_path.write_bytes(base64.b64decode(b64))
-                        normalize_vertical_image(out_path)
-                        return "cloudflare-flux"
-                elif len(raw) > 8000:
-                    out_path.write_bytes(raw)
-                    normalize_vertical_image(out_path)
-                    return "cloudflare-flux"
-        except Exception as exc:
-            print(f"[WARN] Cloudflare Workers AI FLUX gagal ({exc}), mencoba Pollinations FLUX...")
+                        img_bytes = base64.b64decode(b64)
+                else:
+                    img_bytes = raw
 
-    # 2. Zero-Key Free Generator: Pollinations.ai FLUX
+                if img_bytes and is_valid_image_bytes(img_bytes):
+                    out_path.write_bytes(img_bytes)
+                    normalize_vertical_image(out_path)
+                    return label
+        except urllib.error.HTTPError as err:
+            body = ""
+            try:
+                body = err.read().decode("utf-8", errors="ignore")[:180].replace("\n", " ")
+            except Exception:
+                pass
+            print(f"[WARN] Cloudflare Workers AI ({label}) gagal HTTP {err.code}: {body}")
+        except Exception as exc:
+            print(f"[WARN] Cloudflare Workers AI ({label}) gagal: {exc}")
+
+    return None
+
+
+def generate_scene_image(prompt_en, out_path: Path, accent="#38BDF8"):
+    # 1. Primary: Cloudflare Workers AI (FREE 10,000 Neurons/day, NO credit card)
+    cf_provider = generate_via_cloudflare_ai(prompt_en, out_path)
+    if cf_provider:
+        return cf_provider
+
+    # 2. Backup: Pollinations.ai Classic (sanitize % and special chars to avoid Cloudflare WAF 403)
+    clean_prompt = re.sub(r"%", " percent ", str(prompt_en or ""))
+    clean_prompt = re.sub(r"[^a-zA-Z0-9,\.\-\s]", " ", clean_prompt)
+    clean_prompt = re.sub(r"\s+", " ", clean_prompt).strip()[:320]
     seed = random.randint(1000, 999999)
-    encoded = urllib.parse.quote(prompt_en[:460])
-    poll_url = f"https://image.pollinations.ai/prompt/{encoded}?width=720&height=1280&model=flux&nologo=true&seed={seed}"
-    for attempt in range(3):
+    encoded = urllib.parse.quote(clean_prompt, safe="")
+
+    poll_urls = [
+        f"https://image.pollinations.ai/prompt/{encoded}?width=576&height=1024&nologo=true&seed={seed}",
+        f"https://image.pollinations.ai/prompt/{encoded}?width=768&height=768&nologo=true&seed={seed + 1}",
+    ]
+
+    for attempt, poll_url in enumerate(poll_urls):
         try:
-            req = urllib.request.Request(poll_url, headers={"User-Agent": "LentiformReelsBot/2.3"})
-            with urllib.request.urlopen(req, timeout=80) as resp:
+            req = urllib.request.Request(
+                poll_url,
+                headers={
+                    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36",
+                    "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
+                }
+            )
+            with urllib.request.urlopen(req, timeout=85) as resp:
                 raw = resp.read()
-                if len(raw) > 8000:
+                if is_valid_image_bytes(raw):
                     out_path.write_bytes(raw)
                     normalize_vertical_image(out_path)
-                    return "pollinations-flux"
+                    time.sleep(5)
+                    return "pollinations-classic"
+                print(f"[WARN] Pollinations attempt {attempt + 1} bukan gambar valid ({len(raw)} bytes)")
+        except urllib.error.HTTPError as err:
+            print(f"[WARN] Pollinations attempt {attempt + 1} gagal: HTTP {err.code}")
+            if err.code == 429:
+                time.sleep(15)
+            else:
+                time.sleep(4)
         except Exception as exc:
             print(f"[WARN] Pollinations attempt {attempt + 1} gagal: {exc}")
-            time.sleep(3)
+            time.sleep(4)
 
-    # 3. Last-resort clean atmospheric studio backdrop (never crashes pipeline)
+    # 3. Last-resort fallback
+    print("[WARN] Semua generator gambar gagal (isi secret CF_ACCOUNT_ID & CF_AI_API_TOKEN agar gambar 3D FLUX selalu muncul 100%!). Memakai backdrop studio.")
     make_fallback_backdrop(out_path, accent)
     return "studio-fallback"
 
@@ -357,11 +417,11 @@ def normalize_vertical_image(path: Path):
     draw = ImageDraw.Draw(overlay)
     for y in range(int(target_h * 0.56), target_h):
         ratio = (y - target_h * 0.56) / (target_h * 0.44)
-        alpha = int(min(185, ratio * ratio * 195))
+        alpha = int(min(195, ratio * ratio * 205))
         draw.line([(0, y), (target_w, y)], fill=(4, 8, 20, alpha))
     for y in range(0, int(target_h * 0.16)):
         ratio = 1.0 - (y / (target_h * 0.16))
-        alpha = int(min(125, ratio * ratio * 130))
+        alpha = int(min(130, ratio * ratio * 135))
         draw.line([(0, y), (target_w, y)], fill=(4, 8, 20, alpha))
 
     combined = Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
@@ -377,7 +437,6 @@ def make_fallback_backdrop(path: Path, accent="#38BDF8"):
 
 
 def save_gemini_audio_to_mp3(raw_audio: bytes, mime_type: str, mp3_path: Path):
-    """Converts Gemini TTS output (RIFF WAV or raw 24kHz 16-bit PCM) into clean 44.1kHz stereo MP3."""
     wav_path = mp3_path.with_suffix(".wav")
     if raw_audio[:4] == b"RIFF":
         wav_path.write_bytes(raw_audio)
@@ -405,7 +464,6 @@ def save_gemini_audio_to_mp3(raw_audio: bytes, mime_type: str, mp3_path: Path):
 
 
 def synth_via_gemini_tts(keys, text: str, voice_name: str, mp3_path: Path):
-    """Primary TTS: Google Gemini 3.8 / 2.5 Studio Human Voice (uses user's existing GEMINI_API_KEYS)."""
     start = random.randrange(len(keys))
     for ki in range(len(keys)):
         key_num = (start + ki) % len(keys) + 1
@@ -459,7 +517,6 @@ def synth_via_gemini_tts(keys, text: str, voice_name: str, mp3_path: Path):
 
 
 async def synth_via_edge_tts(text: str, edge_voices: list, mp3_path: Path):
-    """Fallback #1: Microsoft Edge Neural TTS (retries both Indonesian voices)."""
     for v in edge_voices:
         for attempt in range(2):
             try:
@@ -484,7 +541,6 @@ async def synth_via_edge_tts(text: str, edge_voices: list, mp3_path: Path):
 
 
 def synth_via_google_http_tts(text: str, mp3_path: Path):
-    """Fallback #2 (zero-dependency safety net): Direct Google Translate Indonesian TTS."""
     raw_parts = re.split(r"(?<=[.!?,;])\s+", text.strip())
     chunks = []
     cur = ""
@@ -526,18 +582,15 @@ def synth_via_google_http_tts(text: str, mp3_path: Path):
 
 
 async def synth_scene_voice(keys, text: str, gemini_voice: str, edge_voices: list, mp3_path: Path):
-    # 1. Primary: Gemini 3.8 / 2.5 Studio Human Voice (most natural & never IP-blocked by Microsoft!)
     provider = synth_via_gemini_tts(keys, text, gemini_voice, mp3_path)
     if provider:
         return provider, []
 
-    # 2. Fallback #1: Edge Neural TTS
     print("[INFO] Gemini TTS sedang penuh, mencoba Edge Neural TTS...")
     provider, words = await synth_via_edge_tts(text, edge_voices, mp3_path)
     if provider:
         return provider, words
 
-    # 3. Fallback #2: Google HTTP TTS (anti-gagal)
     print("[INFO] Edge TTS dibatasi jaringan, memakai Google Indonesian TTS fallback...")
     provider = synth_via_google_http_tts(text, mp3_path)
     return provider, []
@@ -564,23 +617,31 @@ def ass_escape(text: str) -> str:
     return text.replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}").replace("\n", "\\N")
 
 
+def wrap_ass_text(text: str, max_chars: int = 22) -> str:
+    wrapped = textwrap.wrap(str(text or "").strip(), width=max_chars, break_long_words=False)
+    if not wrapped:
+        return ""
+    return "\\N".join(ass_escape(line) for line in wrapped)
+
+
 def build_ass_subtitles(scenes_timing, ass_path: Path, accent_hex="#38BDF8"):
     hx = accent_hex.lstrip("#")
     if len(hx) != 6:
         hx = "38BDF8"
     ass_accent = f"&H00{hx[4:6]}{hx[2:4]}{hx[0:2]}"
 
+    # WrapStyle: 0 = smart balanced word-wrapping (NEVER clips left/right edges!)
     header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: 720
 PlayResY: 1280
-WrapStyle: 2
+WrapStyle: 0
 ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Kicker,DejaVu Sans,26,{ass_accent},&H00FFFFFF,&H00080D1C,&H80080D1C,1,0,0,0,100,100,2,0,1,3,0,2,48,48,370,1
-Style: Caption,DejaVu Sans,40,&H00FFFFFF,&H00FFFFFF,&H00070C18,&H96070C18,1,0,0,0,100,100,0,0,1,4,2,2,54,54,235,1
+Style: Kicker,DejaVu Sans,25,{ass_accent},&H00FFFFFF,&H00080D1C,&H80080D1C,1,0,0,0,100,100,2,0,1,3,0,2,56,56,390,1
+Style: Caption,DejaVu Sans,35,&H00FFFFFF,&H00FFFFFF,&H00070C18,&H96070C18,1,0,0,0,100,100,0,0,1,4,2,2,60,60,235,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -593,7 +654,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         kicker = sc.get("highlight") or sc.get("kicker") or ""
         if kicker:
             lines.append(
-                f"Dialogue: 0,{ass_time(cursor + 0.08)},{ass_time(cursor + dur - 0.08)},Kicker,,0,0,0,,{ass_escape(kicker.upper())}"
+                f"Dialogue: 0,{ass_time(cursor + 0.08)},{ass_time(cursor + dur - 0.08)},Kicker,,0,0,0,,{wrap_ass_text(kicker.upper(), 28)}"
             )
 
         words = sc.get("words") or []
@@ -611,7 +672,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 txt = " ".join(w["text"] for w in grp).strip()
                 if txt:
                     lines.append(
-                        f"Dialogue: 1,{ass_time(t_start)},{ass_time(t_end)},Caption,,0,0,0,,{ass_escape(txt)}"
+                        f"Dialogue: 1,{ass_time(t_start)},{ass_time(t_end)},Caption,,0,0,0,,{wrap_ass_text(txt, 22)}"
                     )
         else:
             all_words = sc["narration"].split()
@@ -624,7 +685,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 seg_dur = speech_dur * (w / total_w)
                 t_next = min(cursor + dur - 0.04, t_cur + seg_dur)
                 lines.append(
-                    f"Dialogue: 1,{ass_time(t_cur)},{ass_time(t_next)},Caption,,0,0,0,,{ass_escape(txt)}"
+                    f"Dialogue: 1,{ass_time(t_cur)},{ass_time(t_next)},Caption,,0,0,0,,{wrap_ass_text(txt, 22)}"
                 )
                 t_cur = t_next
         cursor += dur
@@ -715,7 +776,7 @@ Keluarkan HARUS berupa 1 objek JSON valid persis dengan skema berikut:
       "kicker": "LABEL PENDEK (2-3 kata)",
       "highlight": "Angka atau istilah kunci layar (maks 4 kata)",
       "narration": "1-2 kalimat narasi Bahasa Indonesia yang enak diucapkan lisan oleh narator (16-26 kata, jelas, natural)",
-      "image_prompt": "Detailed ENGLISH visual prompt describing ONE concrete realistic 3D scene illustrating this narration. Style: {meta['style_hint']}. Vertical 9:16 composition, focal subject centered."
+      "image_prompt": "Detailed ENGLISH visual prompt describing ONE concrete realistic 3D scene illustrating this narration. Style: {meta['style_hint']}. Centered focal subject, dramatic lighting, NO percent symbols, NO text."
     }}
   ],
   "quiz": {{
