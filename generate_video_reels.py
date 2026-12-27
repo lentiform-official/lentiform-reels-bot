@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-Lentiform Auto Reels Producer — GitHub Releases Edition v2.5 (Unified Pixar Series Pack)
-- Unified Pixar-style 3D animated film aesthetic across all 3 prodi (warm, cohesive, non-"AI slop", zero gibberish screens)
-- Clean Opening Hook Title Card (0.0s - 3.8s, fade in/out) with "TAHUKAH KAMU?" / curiosity hook
-- Single clean bottom subtitle ONLY (upper/middle kicker subtitle completely removed!)
-- Rotates Gemini API keys from GEMINI_API_KEYS secret + auto-discovers active models
-- Generates Pixar-style 3D visuals via Cloudflare Workers AI (FLUX.1-schnell / SDXL-Lightning) + Pollinations fallback
-- Synthesizes natural Indonesian voice via Gemini Studio TTS -> Edge TTS -> Google TTS fallback
-- Uploads MP4 + poster JPG to GitHub Releases & saves metadata + Mini-Quiz to Firestore `lentiform_reels`
+Lentiform Auto Reels Producer — GitHub Releases Edition v3.0 (TikTok 2D Storytelling Edition)
+- Terinspirasi langsung dari alur cerita mikro TikTok yang ngena, ringan, dan mudah dipahami:
+  1) Skrip storytelling 6 adegan (32-42 detik), kalimat pendek 5-10 kata, bahasa manusia sehari-hari (anti kaku/buku teks)
+  2) Gaya visual 100% seragam 2D Flat Minimalist Cartoon (garis tegas, kepala bulat, mata titik sederhana, warna datar bersih — anti "3D AI mengkilap/maksa")
+  3) Sisipan 1 adegan "Kartu Fakta / Catatan Klinis" yang dirender tajam secara programatik oleh Python Pillow (mirip adegan papan peringatan / surat di TikTok, 0% tulisan AI ngawur)
+  4) Subtitle tunggal di bawah ala TikTok: 2-3 kata per ketukan, putih tebal + sorotan KUNING EMAS otomatis pada kata kunci penting
+  5) Suara natural manusia (Gemini Studio TTS -> Edge Neural TTS -> Google TTS fallback)
+  6) 100% gratis tanpa kartu kredit (GitHub Actions + GitHub Releases + Firestore + Cloudflare Workers AI / Pollinations)
 """
 
 import asyncio
@@ -31,44 +31,54 @@ from pathlib import Path
 import edge_tts
 import firebase_admin
 from firebase_admin import credentials, firestore
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-# Unified Lentiform Visual Style Bible (same cinematic Pixar 3D movie look for every video!)
-UNIFIED_PIXAR_STYLE = (
-    "3D animated feature film still in the style of Pixar Animation Studios (Inside Out and Big Hero 6), "
-    "charming stylized shapes, soft matte subsurface scattering textures, expressive warm volumetric daylight, "
-    "cinematic shallow depth of field, clean cohesive color grading, soft cozy atmosphere, "
-    "STRICTLY NO digital screens, NO monitors, NO gauges, NO clocks, NO charts, NO neon black void, "
-    "STRICTLY NO text, NO numbers, NO letters, NO watermark"
+# Gaya Visual Seragam 1 Paket: 2D Flat Minimalist Cartoon (bersih, konsisten, anti "AI 3D aneh")
+UNIFIED_2D_CARTOON_STYLE = (
+    "simple flat 2D vector cartoon illustration in the style of clean modern Indonesian educational TikTok animation and Kurzgesagt, "
+    "minimalist cute round-headed characters with simple tiny black dot eyes and minimal line mouth, "
+    "bold clean dark charcoal outlines, flat matte solid color fills, simple clean geometric props and rooms, "
+    "warm cozy pastel lighting, cohesive flat storybook look, "
+    "STRICTLY NO 3D render, NO glossy skin, NO realistic human faces, NO anime, NO horror, NO neon black void, "
+    "STRICTLY NO text, NO letters, NO numbers, NO watermark, NO speech bubbles"
 )
 
 PRODI_META = {
     "kedokteran": {
         "label": "Kedokteran",
-        "audience": "mahasiswa Kedokteran (preklinik dan klinik)",
+        "audience": "mahasiswa Kedokteran dan anak muda yang penasaran soal kesehatan",
         "accent": "#38BDF8",
+        "accent_rgb": (56, 189, 248),
+        "card_bg_rgb": (24, 38, 66),
         "gemini_voices": ["Kore", "Puck", "Aoede", "Charon", "Zephyr"],
         "edge_voices": ["id-ID-ArdiNeural", "id-ID-GadisNeural"],
-        "world_palette": "warm sunlit hospital clinic and soft pastel sky-blue and warm coral Pixar miniature body world",
-        "style_hint": f"{UNIFIED_PIXAR_STYLE}, palette: warm sunlit cream, soft sky blue, and gentle coral tones"
+        "mascot_desc": "a friendly minimalist 2D cartoon doctor character with a simple round head, tiny black dot eyes, neat short dark hair, wearing a crisp white coat over a sky-blue shirt and a simple teal stethoscope",
+        "palette_desc": "warm cream walls, soft sky blue, muted coral, and clean slate navy accents",
+        "style_hint": f"{UNIFIED_2D_CARTOON_STYLE}, color palette: warm cream, soft sky blue, gentle coral"
     },
     "kedokteran-gigi": {
         "label": "Kedokteran Gigi",
-        "audience": "mahasiswa Kedokteran Gigi",
+        "audience": "mahasiswa Kedokteran Gigi dan anak muda yang peduli kesehatan gigi",
         "accent": "#2DD4BF",
+        "accent_rgb": (45, 212, 191),
+        "card_bg_rgb": (17, 52, 58),
         "gemini_voices": ["Aoede", "Kore", "Zephyr", "Puck"],
         "edge_voices": ["id-ID-GadisNeural", "id-ID-ArdiNeural"],
-        "world_palette": "bright sunlit modern dental studio and clean glossy pastel mint-teal and pearl-white Pixar miniature oral world",
-        "style_hint": f"{UNIFIED_PIXAR_STYLE}, palette: fresh pastel mint teal, pearl white, and warm sunlit cream tones"
+        "mascot_desc": "a friendly minimalist 2D cartoon dentist character with a simple round head, tiny black dot eyes, wearing neat mint-teal dental scrubs and a clean white coat",
+        "palette_desc": "bright sunlit cream, fresh mint teal, clean pearl white, and warm soft yellow accents",
+        "style_hint": f"{UNIFIED_2D_CARTOON_STYLE}, color palette: fresh mint teal, pearl white, warm sunlit cream"
     },
     "kedokteran-hewan": {
         "label": "Kedokteran Hewan",
-        "audience": "mahasiswa Kedokteran Hewan",
+        "audience": "mahasiswa Kedokteran Hewan dan pecinta hewan",
         "accent": "#34D399",
+        "accent_rgb": (52, 211, 153),
+        "card_bg_rgb": (20, 50, 40),
         "gemini_voices": ["Puck", "Charon", "Kore", "Aoede"],
         "edge_voices": ["id-ID-ArdiNeural", "id-ID-GadisNeural"],
-        "world_palette": "cozy sunlit Pixar veterinary clinic with adorable expressive stylized animals and warm emerald-sage nature tones",
-        "style_hint": f"{UNIFIED_PIXAR_STYLE}, palette: cozy sunlit wood, soft sage emerald green, and warm golden daylight tones"
+        "mascot_desc": "a friendly minimalist 2D cartoon veterinarian character with a simple round head, tiny black dot eyes, wearing sage-green scrubs and accompanied by a cute minimalist flat 2D cartoon cat or dog",
+        "palette_desc": "cozy warm wood, soft sage emerald green, warm cream, and soft amber accents",
+        "style_hint": f"{UNIFIED_2D_CARTOON_STYLE}, color palette: soft sage green, warm cozy cream, gentle amber"
     }
 }
 
@@ -152,7 +162,7 @@ def ensure_github_release(repo: str, token: str, tag: str) -> dict:
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
-        "User-Agent": "LentiformReelsBot/2.5",
+        "User-Agent": "LentiformReelsBot/3.0",
         "X-GitHub-Api-Version": "2022-11-28"
     }
     get_url = f"https://api.github.com/repos/{repo}/releases/tags/{urllib.parse.quote(tag)}"
@@ -187,7 +197,7 @@ def upload_github_asset(repo: str, token: str, release_id: int, file_path: Path,
     req.add_header("Authorization", f"Bearer {token}")
     req.add_header("Accept", "application/vnd.github+json")
     req.add_header("Content-Type", content_type)
-    req.add_header("User-Agent", "LentiformReelsBot/2.5")
+    req.add_header("User-Agent", "LentiformReelsBot/3.0")
     req.add_header("X-GitHub-Api-Version", "2022-11-28")
     with urllib.request.urlopen(req, timeout=120) as resp:
         res = json.loads(resp.read().decode("utf-8"))
@@ -253,7 +263,7 @@ def call_gemini_bank(keys, prompt):
             payload = {
                 "contents": [{"role": "user", "parts": [{"text": prompt}]}],
                 "generationConfig": {
-                    "temperature": 0.72,
+                    "temperature": 0.78,
                     "responseMimeType": "application/json"
                 }
             }
@@ -293,6 +303,127 @@ def call_gemini_bank(keys, prompt):
     raise RuntimeError(f"Semua key Bank API Gemini gagal: {summary}")
 
 
+def load_font(size: int, bold: bool = True):
+    candidates = (
+        [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+        ]
+        if bold
+        else [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+        ]
+    )
+    for fp in candidates:
+        if os.path.exists(fp):
+            try:
+                return ImageFont.truetype(fp, size)
+            except Exception:
+                pass
+    return ImageFont.load_default()
+
+
+def render_story_card(
+    out_path: Path,
+    header_text: str,
+    headline_text: str,
+    body_text: str,
+    footer_text: str,
+    prodi_meta: dict,
+    card_theme: str = "paper"
+):
+    """
+    Merender adegan kartu papan/catatan klinis secara programatik (seperti papan 'DILARANG MAIN DI KALI'
+    atau surat 'KELURAHAN' di video TikTok cerita) — 100% tajam, rapi, tanpa tulisan AI yang belepotan!
+    """
+    w, h = 720, 1280
+    bg_rgb = prodi_meta.get("card_bg_rgb", (24, 38, 66))
+    acc_rgb = prodi_meta.get("accent_rgb", (56, 189, 248))
+
+    img = Image.new("RGB", (w, h), bg_rgb)
+    draw = ImageDraw.Draw(img)
+
+    # Subtle geometric paper/desk backdrop circles (clean 2D flat look, zero AI noise)
+    soft_circle = tuple(min(255, c + 16) for c in bg_rgb)
+    soft_circle_2 = tuple(min(255, c + 9) for c in bg_rgb)
+    draw.ellipse((-120, -80, 420, 460), fill=soft_circle)
+    draw.ellipse((340, 740, 900, 1300), fill=soft_circle_2)
+
+    # Soft drop shadow for the card
+    card_x0, card_y0, card_x1, card_y1 = 68, 220, w - 68, 860
+    shadow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    sdraw = ImageDraw.Draw(shadow)
+    sdraw.rounded_rectangle((card_x0 + 10, card_y0 + 16, card_x1 + 10, card_y1 + 16), radius=28, fill=(5, 10, 20, 120))
+    shadow = shadow.filter(ImageFilter.GaussianBlur(14))
+    img = Image.alpha_composite(img.convert("RGBA"), shadow).convert("RGB")
+    draw = ImageDraw.Draw(img)
+
+    # Card surface: warm paper note or clean warning board
+    is_alert = str(card_theme or "").lower() in ("alert", "warning", "board")
+    paper_fill = (254, 250, 240) if not is_alert else (255, 253, 247)
+    border_col = (30, 41, 59) if not is_alert else (185, 28, 28)
+    draw.rounded_rectangle((card_x0, card_y0, card_x1, card_y1), radius=26, fill=paper_fill, outline=border_col, width=7)
+
+    # Top header bar / stamp inside card
+    hdr_col = (29, 78, 216) if not is_alert else (185, 28, 28)
+    hdr_font = load_font(30, bold=True)
+    hdr_str = (header_text or "CATATAN KLINIS").strip().upper()[:26]
+    bbox = draw.textbbox((0, 0), hdr_str, font=hdr_font)
+    tw = bbox[2] - bbox[0]
+    draw.text(((w - tw) // 2, card_y0 + 46), hdr_str, fill=hdr_col, font=hdr_font)
+
+    # Divider line under header
+    draw.line([(card_x0 + 46, card_y0 + 104), (card_x1 - 46, card_y0 + 104)], fill=hdr_col, width=4)
+
+    # Main bold headline (big, punchy, readable in 1 second)
+    hl_font = load_font(42, bold=True)
+    hl_lines = textwrap.wrap((headline_text or "").strip(), width=17)[:3]
+    y_cur = card_y0 + 148
+    for line in hl_lines:
+        bb = draw.textbbox((0, 0), line, font=hl_font)
+        lw = bb[2] - bb[0]
+        lh = bb[3] - bb[1]
+        draw.text(((w - lw) // 2, y_cur), line, fill=(15, 23, 42), font=hl_font)
+        y_cur += lh + 16
+
+    # Body explanation (clear everyday Indonesian)
+    body_font = load_font(31, bold=False)
+    body_lines = textwrap.wrap((body_text or "").strip(), width=26)[:4]
+    y_cur += 24
+    for line in body_lines:
+        bb = draw.textbbox((0, 0), line, font=body_font)
+        lw = bb[2] - bb[0]
+        lh = bb[3] - bb[1]
+        draw.text(((w - lw) // 2, y_cur), line, fill=(51, 65, 85), font=body_font)
+        y_cur += lh + 14
+
+    # Footer tag inside card
+    ft_font = load_font(23, bold=True)
+    ft_str = (footer_text or f"LENTIFORM  •  {prodi_meta['label'].upper()}").strip()[:36]
+    bb = draw.textbbox((0, 0), ft_str, font=ft_font)
+    fw = bb[2] - bb[0]
+    draw.line([(card_x0 + 120, card_y1 - 88), (card_x1 - 120, card_y1 - 88)], fill=(203, 213, 225), width=2)
+    draw.text(((w - fw) // 2, card_y1 - 66), ft_str, fill=(100, 116, 139), font=ft_font)
+
+    # Bottom gradient vignette so the single bottom TikTok subtitle stays crisp
+    overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    odraw = ImageDraw.Draw(overlay)
+    bottom_start = int(h * 0.68)
+    for y in range(bottom_start, h):
+        ratio = (y - bottom_start) / (h - bottom_start)
+        alpha = int(min(175, ratio * ratio * 180))
+        odraw.line([(0, y), (w, y)], fill=(8, 12, 22, alpha))
+
+    # Small colored accent pill at top edge of card
+    pill_col = (*acc_rgb, 230)
+    odraw.rounded_rectangle((w // 2 - 90, card_y0 - 20, w // 2 + 90, card_y0 + 18), radius=14, fill=pill_col)
+    img = Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
+    img.save(out_path, format="JPEG", quality=92)
+
+
 def is_valid_image_bytes(raw: bytes) -> bool:
     if not raw or len(raw) < 6000:
         return False
@@ -323,7 +454,7 @@ def generate_via_cloudflare_ai(prompt_en: str, out_path: Path, is_opening: bool 
             req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), method="POST")
             req.add_header("Authorization", f"Bearer {cf_ai_token}")
             req.add_header("Content-Type", "application/json")
-            req.add_header("User-Agent", "LentiformReelsBot/2.5")
+            req.add_header("User-Agent", "LentiformReelsBot/3.0")
             with urllib.request.urlopen(req, timeout=90) as resp:
                 raw = resp.read()
                 ctype = (resp.headers.get("Content-Type") or "").lower()
@@ -353,7 +484,7 @@ def generate_via_cloudflare_ai(prompt_en: str, out_path: Path, is_opening: bool 
     return None
 
 
-def generate_scene_image(prompt_en, out_path: Path, accent="#38BDF8", is_opening: bool = False):
+def generate_scene_image(prompt_en, out_path: Path, prodi_meta: dict, is_opening: bool = False):
     # 1. Primary: Cloudflare Workers AI
     cf_provider = generate_via_cloudflare_ai(prompt_en, out_path, is_opening=is_opening)
     if cf_provider:
@@ -387,7 +518,6 @@ def generate_scene_image(prompt_en, out_path: Path, accent="#38BDF8", is_opening
                     normalize_vertical_image(out_path, is_opening=is_opening)
                     time.sleep(5)
                     return "pollinations-classic"
-                print(f"[WARN] Pollinations attempt {attempt + 1} bukan gambar valid ({len(raw)} bytes)")
         except urllib.error.HTTPError as err:
             print(f"[WARN] Pollinations attempt {attempt + 1} gagal: HTTP {err.code}")
             time.sleep(15 if err.code == 429 else 4)
@@ -395,9 +525,8 @@ def generate_scene_image(prompt_en, out_path: Path, accent="#38BDF8", is_opening
             print(f"[WARN] Pollinations attempt {attempt + 1} gagal: {exc}")
             time.sleep(4)
 
-    # 3. Last-resort fallback
-    print("[WARN] Semua generator gambar gagal. Memakai backdrop studio.")
-    make_fallback_backdrop(out_path, accent)
+    # 3. Clean themed fallback backdrop
+    make_fallback_backdrop(out_path, prodi_meta.get("card_bg_rgb", (20, 36, 62)))
     return "studio-fallback"
 
 
@@ -419,29 +548,30 @@ def normalize_vertical_image(path: Path, is_opening: bool = False):
     overlay = Image.new("RGBA", (target_w, target_h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
 
-    # Bottom gradient ONLY for clean readability of the single bottom subtitle (keeps middle bright & Pixar-colorful)
-    bottom_start = int(target_h * 0.62)
+    # Subtle bottom shadow for punchy TikTok subtitle readability
+    bottom_start = int(target_h * 0.64)
     for y in range(bottom_start, target_h):
         ratio = (y - bottom_start) / (target_h - bottom_start)
-        alpha = int(min(185, ratio * ratio * 190))
-        draw.line([(0, y), (target_w, y)], fill=(8, 14, 28, alpha))
+        alpha = int(min(175, ratio * ratio * 180))
+        draw.line([(0, y), (target_w, y)], fill=(8, 12, 22, alpha))
 
-    # Top gradient: slightly deeper on Scene 1 so the Opening Hook Title pops sharply, very gentle on scenes 2-4
-    top_end = int(target_h * (0.36 if is_opening else 0.14))
-    max_top_alpha = 185 if is_opening else 95
+    # Top gradient stronger only on opening scene (for hook headline)
+    top_end = int(target_h * (0.34 if is_opening else 0.10))
+    max_top_alpha = 185 if is_opening else 60
     for y in range(0, top_end):
         ratio = 1.0 - (y / top_end)
         alpha = int(min(max_top_alpha, (ratio ** 1.6) * max_top_alpha))
-        draw.line([(0, y), (target_w, y)], fill=(8, 14, 28, alpha))
+        draw.line([(0, y), (target_w, y)], fill=(8, 12, 22, alpha))
 
     combined = Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
     combined.save(path, format="JPEG", quality=92)
 
 
-def make_fallback_backdrop(path: Path, accent="#38BDF8"):
-    img = Image.new("RGB", (720, 1280), (14, 28, 56))
+def make_fallback_backdrop(path: Path, bg_rgb=(20, 36, 62)):
+    img = Image.new("RGB", (720, 1280), bg_rgb)
     draw = ImageDraw.Draw(img)
-    draw.ellipse((60, 260, 660, 860), fill=(32, 72, 124))
+    lighter = tuple(min(255, c + 24) for c in bg_rgb)
+    draw.ellipse((60, 260, 660, 860), fill=lighter)
     img = img.filter(ImageFilter.GaussianBlur(65))
     img.save(path, format="JPEG", quality=90)
 
@@ -530,7 +660,7 @@ async def synth_via_edge_tts(text: str, edge_voices: list, mp3_path: Path):
     for v in edge_voices:
         for attempt in range(2):
             try:
-                communicate = edge_tts.Communicate(text=text, voice=v, rate="+5%")
+                communicate = edge_tts.Communicate(text=text, voice=v, rate="+8%")
                 word_events = []
                 with open(mp3_path, "wb") as audio_file:
                     async for chunk in communicate.stream():
@@ -612,7 +742,7 @@ def probe_duration(media_path: Path) -> float:
         "-of", "default=noprint_wrappers=1:nokey=1", str(media_path)
     ]
     out = subprocess.check_output(cmd, text=True).strip()
-    return max(2.2, float(out))
+    return max(1.8, float(out))
 
 
 def ass_time(sec: float) -> str:
@@ -627,11 +757,20 @@ def ass_escape(text: str) -> str:
     return text.replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}").replace("\n", "\\N")
 
 
-def wrap_ass_text(text: str, max_chars: int = 22) -> str:
+def wrap_ass_text(text: str, max_chars: int = 20) -> str:
     wrapped = textwrap.wrap(str(text or "").strip(), width=max_chars, break_long_words=False)
     if not wrapped:
         return ""
     return "\\N".join(ass_escape(line) for line in wrapped)
+
+
+def chunk_contains_highlight(chunk_text: str, highlights: list) -> bool:
+    low = chunk_text.lower()
+    for kw in (highlights or []):
+        k = str(kw or "").strip().lower()
+        if len(k) >= 3 and k in low:
+            return True
+    return False
 
 
 def build_ass_subtitles(scenes_timing, ass_path: Path, accent_hex="#38BDF8", hook_badge="", hook_title="", prodi_label=""):
@@ -640,9 +779,10 @@ def build_ass_subtitles(scenes_timing, ass_path: Path, accent_hex="#38BDF8", hoo
         hx = "38BDF8"
     ass_accent = f"&H00{hx[4:6]}{hx[2:4]}{hx[0:2]}"
 
-    # Clean unified typography:
-    # - HookBadge + HookTitle: appears ONLY at the opening (0.15s - ~3.8s) at top-center with smooth fade!
-    # - Caption: ONLY ONE subtitle track at the bottom-center (middle kicker subtitle REMOVED!)
+    # TikTok Storytelling Typography:
+    # - HookBadge + HookTitle: ONLY in opening ~3.5s at top, fades out smoothly
+    # - Caption: ONLY ONE clean bottom subtitle track, 2-3 words at a time!
+    # - CaptionYellow: Golden TikTok yellow (&H0015CCFA = #FACC15) for punchy key phrases!
     header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: 720
@@ -652,66 +792,69 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: HookBadge,DejaVu Sans,23,{ass_accent},&H00FFFFFF,&H00091224,&H88091224,1,0,0,0,100,100,2,0,1,3,0,8,56,56,120,1
-Style: HookTitle,DejaVu Sans,37,&H00FFFFFF,&H00FFFFFF,&H00081020,&H99081020,1,0,0,0,100,100,0,0,1,4,2,8,56,56,162,1
-Style: Caption,DejaVu Sans,36,&H00FFFFFF,&H00FFFFFF,&H00081020,&H99081020,1,0,0,0,100,100,0,0,1,4,2,2,58,58,215,1
+Style: HookBadge,DejaVu Sans,23,{ass_accent},&H00FFFFFF,&H00081020,&H88081020,1,0,0,0,100,100,2,0,1,4,0,8,56,56,112,1
+Style: HookTitle,DejaVu Sans,38,&H00FFFFFF,&H00FFFFFF,&H00081020,&H99081020,1,0,0,0,100,100,0,0,1,5,2,8,54,54,154,1
+Style: Caption,DejaVu Sans,44,&H00FFFFFF,&H00FFFFFF,&H00050812,&H96050812,1,0,0,0,100,100,0,0,1,5,2,2,54,54,235,1
+Style: CaptionYellow,DejaVu Sans,44,&H0015CCFA,&H00FFFFFF,&H00050812,&H96050812,1,0,0,0,100,100,0,0,1,5,2,2,54,54,235,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     lines = [header]
 
-    # 1. Opening Hook Title Overlay (shows ONLY during the opening hook ~3.8s, fades cleanly away)
-    first_dur = scenes_timing[0]["duration"] if scenes_timing else 4.0
-    intro_end = min(4.2, max(2.8, first_dur - 0.35))
+    # 1. Opening Hook Title (0.08s - ~3.6s)
+    first_dur = scenes_timing[0]["duration"] if scenes_timing else 3.8
+    intro_end = min(3.8, max(2.6, first_dur - 0.20))
     badge_txt = (hook_badge or "TAHUKAH KAMU?").strip().upper()
-    if prodi_label:
-        badge_line = f"{badge_txt}  •  {prodi_label.upper()}"
-    else:
-        badge_line = badge_txt
+    badge_line = f"{badge_txt}  •  {prodi_label.upper()}" if prodi_label else badge_txt
 
     if hook_title:
         lines.append(
-            f"Dialogue: 2,{ass_time(0.10)},{ass_time(intro_end)},HookBadge,,0,0,0,,{{\\fad(220,450)}}{ass_escape(badge_line)}"
+            f"Dialogue: 2,{ass_time(0.08)},{ass_time(intro_end)},HookBadge,,0,0,0,,{{\\fad(180,380)}}{ass_escape(badge_line)}"
         )
         lines.append(
-            f"Dialogue: 2,{ass_time(0.18)},{ass_time(intro_end)},HookTitle,,0,0,0,,{{\\fad(260,450)}}{wrap_ass_text(hook_title, 22)}"
+            f"Dialogue: 2,{ass_time(0.14)},{ass_time(intro_end)},HookTitle,,0,0,0,,{{\\fad(220,380)}}{wrap_ass_text(hook_title, 20)}"
         )
 
-    # 2. Single Clean Bottom Subtitle Track (NO second upper subtitle!)
+    # 2. Single Clean TikTok-Style Bottom Subtitle (2-3 words per beat, alternating white & golden yellow on keywords)
     cursor = 0.0
     for sc in scenes_timing:
         dur = sc["duration"]
-        speech_dur = max(1.5, dur - 0.30)
+        speech_dur = max(1.2, dur - 0.22)
+        hl_words = sc.get("highlight_words") or []
         words = sc.get("words") or []
+
         if words:
-            chunk_size = 4
+            chunk_size = 3
             for i in range(0, len(words), chunk_size):
                 grp = words[i:i + chunk_size]
                 t_start = cursor + grp[0]["offset"]
-                t_end = cursor + grp[-1]["offset"] + max(0.35, grp[-1]["duration"])
+                t_end = cursor + grp[-1]["offset"] + max(0.30, grp[-1]["duration"])
                 if i + chunk_size < len(words):
                     next_start = cursor + words[i + chunk_size]["offset"]
                     t_end = min(cursor + dur, max(t_end, next_start))
                 else:
-                    t_end = min(cursor + dur, max(t_end, cursor + dur - 0.06))
+                    t_end = min(cursor + dur, max(t_end, cursor + dur - 0.05))
                 txt = " ".join(w["text"] for w in grp).strip()
                 if txt:
+                    style_name = "CaptionYellow" if chunk_contains_highlight(txt, hl_words) else "Caption"
                     lines.append(
-                        f"Dialogue: 1,{ass_time(t_start)},{ass_time(t_end)},Caption,,0,0,0,,{wrap_ass_text(txt, 22)}"
+                        f"Dialogue: 1,{ass_time(t_start)},{ass_time(t_end)},{style_name},,0,0,0,,{wrap_ass_text(txt, 18)}"
                     )
         else:
             all_words = sc["narration"].split()
-            chunk_size = 4
+            chunk_size = 3
             chunks = [" ".join(all_words[i:i + chunk_size]) for i in range(0, len(all_words), chunk_size)]
             weights = [max(4, len(c) + (6 if c.endswith((".", "!", "?")) else (3 if c.endswith(",") else 0))) for c in chunks]
             total_w = sum(weights) or 1
-            t_cur = cursor + 0.06
-            for txt, w in zip(chunks, weights):
+            t_cur = cursor + 0.05
+            for idx_c, (txt, w) in enumerate(zip(chunks, weights)):
                 seg_dur = speech_dur * (w / total_w)
                 t_next = min(cursor + dur - 0.04, t_cur + seg_dur)
+                is_hl = chunk_contains_highlight(txt, hl_words) or (not hl_words and idx_c == len(chunks) - 1)
+                style_name = "CaptionYellow" if is_hl else "Caption"
                 lines.append(
-                    f"Dialogue: 1,{ass_time(t_cur)},{ass_time(t_next)},Caption,,0,0,0,,{wrap_ass_text(txt, 22)}"
+                    f"Dialogue: 1,{ass_time(t_cur)},{ass_time(t_next)},{style_name},,0,0,0,,{wrap_ass_text(txt, 18)}"
                 )
                 t_cur = t_next
         cursor += dur
@@ -727,15 +870,21 @@ def render_mp4(scenes_timing, work_dir: Path, out_mp4: Path, accent_hex="#38BDF8
         dur = sc["duration"]
         frames = max(30, int(round(dur * fps)))
         clip = work_dir / f"clip_{idx}.mp4"
-        mode = idx % 4
-        if mode == 0:
-            zp = "z='min(zoom+0.00075,1.14)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
-        elif mode == 1:
-            zp = f"z='1.10':x='(iw-iw/zoom)*on/{frames}':y='ih/2-(ih/zoom/2)'"
-        elif mode == 2:
-            zp = "z='max(1.14-0.00075*on,1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+        is_card = sc.get("visual_type") == "card"
+
+        if is_card:
+            # Subtle slow zoom-in on graphic story cards so text stays crisp & centered
+            zp = "z='min(zoom+0.00045,1.06)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
         else:
-            zp = f"z='1.10':x='iw/2-(iw/zoom/2)':y='(ih-ih/zoom)*(1-on/{frames})'"
+            mode = idx % 4
+            if mode == 0:
+                zp = "z='min(zoom+0.00070,1.11)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+            elif mode == 1:
+                zp = f"z='1.08':x='(iw-iw/zoom)*on/{frames}':y='ih/2-(ih/zoom/2)'"
+            elif mode == 2:
+                zp = "z='max(1.11-0.00070*on,1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+            else:
+                zp = f"z='1.08':x='iw/2-(iw/zoom/2)':y='(ih-ih/zoom)*(1-on/{frames})'"
 
         vf = (
             f"scale=1440:2560:flags=lanczos,"
@@ -793,55 +942,71 @@ def render_mp4(scenes_timing, work_dir: Path, out_mp4: Path, accent_hex="#38BDF8
 def build_prompt(prodi_id: str, recent_titles: list):
     meta = PRODI_META[prodi_id]
     titles_txt = "\n".join(f"- {t}" for t in recent_titles[:30]) or "- (Belum ada)"
-    return f"""Kamu adalah sutradara dan penulis skrip seri video edukasi pendek bergaya film animasi Pixar (Reels 30-35 detik) untuk {meta['audience']} di Indonesia.
-Buat 1 konsep video yang SUPER MENARIK, hangat, mengalir seperti pencerita manusia yang asyik (bukan kaku seperti buku teks), 100% akurat secara ilmiah, tanpa singkatan prodi yang tidak perlu, dan ZERO emoji.
+    return f"""Kamu adalah sutradara dan penulis cerita pendek TikTok edukasi kesehatan bergaya bercerita yang ngena, ringan, dan bikin orang nonton sampai habis untuk {meta['audience']} di Indonesia.
+
+GAYA BAHASA WAJIB (SANGAT PENTING!):
+- Tulis seperti narator cerita TikTok yang asyik dan mengalir, BUKAN gaya makalah/buku teks!
+- Pakai KALIMAT PENDEK (5-10 kata per kalimat) yang tegas dan punya ritme cerita jelas.
+- DILARANG pakai jargon medis rumit berderet (contoh DILARANG: "gelombang depolarisasi sel saraf", "penyebaran depresi kortikal", "vasokonstriksi kompensatorik").
+- Kalau perlu menyebut 1 istilah medis penting, wajib langsung dijelaskan dengan bahasa anak SMA/sehari-hari dan analogi konkret (misalnya selang air tersumbat, alarm rumah, lapisan pelindung, dsb.).
+- ZERO emoji. Tetap 100% akurat secara ilmiah.
 
 Judul yang SUDAH ADA (WAJIB buat topik baru yang benar-benar berbeda):
 {titles_txt}
 
 Keluarkan HARUS berupa 1 objek JSON valid persis dengan skema berikut:
 {{
-  "topic": "Nama bidang/departemen singkat (maks 4 kata)",
-  "hook_badge": "Label pembuka singkat (pilih salah satu: TAHUKAH KAMU? / KOK BISA? / FAKTA KLINIS)",
-  "title": "Judul pertanyaan hook singkat yang langsung memancing rasa penasaran (maks 62 karakter, contoh: Kenapa Tensi Stroke Tidak Langsung Diturunkan?)",
+  "topic": "Bidang singkat (maks 3 kata)",
+  "hook_badge": "Label pembuka singkat (pilih: KOK BISA? / FAKTA MEDIS / JANGAN SALAH / TAHUKAH KAMU?)",
+  "title": "Judul hook penasaran super singkat dan ngena (maks 56 karakter)",
   "accent": "{meta['accent']}",
   "scenes": [
     {{
-      "narration": "1-2 kalimat narasi Bahasa Indonesia yang natural dan enak diucapkan lisan (16-24 kata)",
-      "image_prompt": "Detailed ENGLISH visual prompt describing ONE charming, coherent Pixar 3D movie scene (NO screens, NO monitors, NO text, NO numbers, NO dark neon void). World: {meta['world_palette']}. Style: {meta['style_hint']}. Clear centered storytelling subject, warm natural lighting."
+      "visual_type": "cartoon atau card (WAJIB: adegan 1,2,4,5,6 = cartoon; adegan 3 = card)",
+      "narration": "1-2 kalimat pendek Bahasa Indonesia bergaya cerita TikTok yang enak diucapkan lisan (10-16 kata saja per adegan!)",
+      "highlight_words": ["1 atau 2 kata kunci penting yang ada persis di narration untuk disorot kuning"],
+      "image_prompt": "Untuk visual_type='cartoon': deskripsi singkat BAHASA INGGRIS tentang 1 adegan konkret dan jelas yang menampilkan karakter maskot ({meta['mascot_desc']}) atau objek/analogi sederhana. Palet: {meta['palette_desc']}. Gaya: {meta['style_hint']}. Jika visual_type='card', kosongkan string ini.",
+      "card_theme": "paper atau alert (isi hanya jika visual_type='card')",
+      "card_header": "Judul kecil di atas kartu, misal CATATAN DOKTER / FAKTA KLINIS / PERINGATAN (maks 3 kata, isi hanya jika visual_type='card')",
+      "card_headline": "Poin utama super tegas di kartu (maks 5 kata, isi hanya jika visual_type='card')",
+      "card_body": "Penjelasan 1 kalimat singkat padat di bawah headline kartu (maks 11 kata, isi hanya jika visual_type='card')"
     }}
   ],
   "quiz": {{
-    "question": "1 pertanyaan singkat menguji inti pemahaman dari video ini",
+    "question": "1 pertanyaan singkat menguji inti cerita dari video ini dengan bahasa ringan",
     "options": ["Pilihan A", "Pilihan B", "Pilihan C"],
     "answerIndex": 1,
-    "explanation": "Penjelasan 1 kalimat padat dan akurat mengapa pilihan tersebut benar"
+    "explanation": "Penjelasan 1 kalimat padat dan gampang dipahami mengapa pilihan tersebut benar"
   }}
 }}
 
-ATURAN KETAT (SERAGAM SATU PAKET LENTIFORM):
-- Buat tepat 4 objek di dalam "scenes":
-  1) Adegan 1 (HOOK PEMBUKA): Narasi WAJIB diawali kalimat pancingan penasaran seperti "Tahukah kamu, kenapa...?" atau "Pernah bingung enggak, kenapa...?" (JANGAN langsung lompat ke penjelasan klinis tanpa pembuka!). Visualnya WAJIB berupa karakter bergaya film Pixar (misalnya dokter muda ramah, mahasiswa, pasien, dokter gigi, atau dokter hewan bersama hewan lucu) di ruangan terang hangat — DILARANG menggambar layar monitor, alat berangka, atau grafik!
-  2) Adegan 2 (MASUK KE DALAM TUBUH): Visual bergaya dunia miniatur Pixar (seperti film Inside Out) yang hangat, berwarna lembut, dan lucu-edukatif untuk menggambarkan proses biologisnya — BUKAN organ neon menyeramkan di latar hitam pekat!
-  3) Adegan 3 (MEKANISME KUNCI): Analogi visual Pixar 3D yang mudah dipahami (misalnya sel sebagai karakter/elemen lembut berkilau hangat, aliran darah seperti sungai cahaya lembut, gigi berkilau bersih, dsb.).
-  4) Adegan 4 (KESIMPULAN KLINIS): Adegan Pixar hangat penutup yang merangkum hikmah klinisnya.
-- SEMUA `image_prompt` HARUS dalam Bahasa Inggris, memiliki gaya visual Pixar yang seragam dan konsisten dari adegan 1 sampai 4, dan DILARANG KERAS menyebut monitor, angka, grafik, layar, tulisan, atau latar hitam neon.
-- Pastikan fakta medis/kedokteran gigi/kedokteran hewan 100% sahih."""
+STRUKTUR CERITA WAJIB (TEPAT 6 ADEGAN, MASING-MASING 10-16 KATA SAJA):
+1. Adegan 1 (`cartoon` — HOOK KEJADIAN NYATA): Langsung lempar situasi nyata atau kebiasaan sehari-hari yang mengejutkan. Contoh nada: "Tiap pagi Raka langsung sikat gigi habis minum kopi. Ternyata itu jebakan." atau "Tensi pasien stroke ini tembus 200. Tapi dokternya malah melarang langsung diturunkan."
+2. Adegan 2 (`cartoon` — KONFLIK / SALAH PAHAM): Reaksi kaget atau anggapan orang awam yang ternyata keliru.
+3. Adegan 3 (`card` — KARTU FAKTA / CATATAN KLINIS): Kartu papan atau catatan medis bersih (mirip papan peringatan/surat di video cerita TikTok) yang membuka inti fakta utamanya!
+4. Adegan 4 (`cartoon` — ANALOGI SEDERHANA): Jelaskan apa yang sebenarnya terjadi di tubuh/gigi/hewan pakai visual analogi sehari-hari yang super jelas (bukan gumpalan organ seram!).
+5. Adegan 5 (`cartoon` — DAMPAK / PLOT TWIST): Jelaskan apa akibatnya kalau salah langkah, atau kenapa tubuh sengaja bekerja seperti itu.
+6. Adegan 6 (`cartoon` — PENUTUP NGENA): Kalimat penutup singkat yang bikin penonton bilang "ohhh pantesan!" + sebut 1 istilah klinis kunci secara natural jika relevan.
+
+ATURAN VISUAL WAJIB:
+- Untuk semua adegan `cartoon`, gambar harus 100% mengikuti cerita di `narration` (benda konkret, ekspresi jelas, bukan gambar abstrak!).
+- Karakter maskot harus SAMA PERSIS di setiap adegan yang menampilkan dokter/dokter gigi/dokter hewan.
+- DILARANG menggambar layar monitor, angka, grafik, tulisan, organ berdarah/menyeramkan, atau gaya 3D mengkilap."""
 
 
 async def produce_one_reel(db, repo, gh_token, release_id, keys, prodi_id, recent_titles):
     meta = PRODI_META[prodi_id]
-    print(f"[STEP 1/5] Membuat skrip & prompt visual Pixar seragam via Bank API Gemini ({meta['label']})...")
+    print(f"[STEP 1/5] Membuat cerita pendek TikTok 6 adegan via Bank API Gemini ({meta['label']})...")
     raw = call_gemini_bank(keys, build_prompt(prodi_id, recent_titles))
 
     scenes_raw = raw.get("scenes") or []
-    if len(scenes_raw) < 3:
-        raise RuntimeError("Gemini menghasilkan kurang dari 3 adegan.")
-    scenes_raw = scenes_raw[:4]
+    if len(scenes_raw) < 4:
+        raise RuntimeError("Gemini menghasilkan kurang dari 4 adegan.")
+    scenes_raw = scenes_raw[:6]
 
     accent = raw.get("accent") if re.match(r"^#[0-9A-Fa-f]{6}$", str(raw.get("accent") or "")) else meta["accent"]
-    hook_badge = str(raw.get("hook_badge") or "TAHUKAH KAMU?").strip()[:26]
-    hook_title = str(raw.get("title") or "").strip()[:76]
+    hook_badge = str(raw.get("hook_badge") or "KOK BISA?").strip()[:26]
+    hook_title = str(raw.get("title") or "").strip()[:64]
     gemini_voice = random.choice(meta["gemini_voices"])
     edge_voices = meta["edge_voices"]
     reel_id = f"reel_{prodi_id.replace('-', '_')}_{int(time.time())}"
@@ -853,25 +1018,51 @@ async def produce_one_reel(db, repo, gh_token, release_id, keys, prodi_id, recen
 
         for idx, sc in enumerate(scenes_raw):
             narration = str(sc.get("narration") or "").strip()
-            img_prompt = str(sc.get("image_prompt") or "").strip()
             if not narration:
                 continue
 
-            # Enforce unified Pixar style lock on every scene so every reel looks like one cohesive series
-            enforced_prompt = f"{img_prompt}. {meta['style_hint']}"
+            vtype = str(sc.get("visual_type") or "cartoon").strip().lower()
+            if vtype not in ("cartoon", "card"):
+                vtype = "cartoon"
+            # Pastikan adegan 1 selalu ilustrasi kartun agar thumbnail/poster menarik
+            if idx == 0:
+                vtype = "cartoon"
 
-            print(f"[STEP 2/5] Adegan {idx + 1}/{len(scenes_raw)}: Render visual Pixar 3D + suara natural ({gemini_voice})...")
             img_path = work_dir / f"scene_{idx}.jpg"
             aud_path = work_dir / f"scene_{idx}.mp3"
 
-            img_provider = generate_scene_image(enforced_prompt, img_path, accent, is_opening=(idx == 0))
+            if vtype == "card":
+                print(f"[STEP 2/5] Adegan {idx + 1}/{len(scenes_raw)}: Render Kartu Catatan Klinis tajam (Pillow) + suara ({gemini_voice})...")
+                render_story_card(
+                    img_path,
+                    header_text=str(sc.get("card_header") or "CATATAN KLINIS"),
+                    headline_text=str(sc.get("card_headline") or raw.get("topic") or meta["label"]),
+                    body_text=str(sc.get("card_body") or narration),
+                    footer_text=f"LENTIFORM  •  {meta['label'].upper()}",
+                    prodi_meta=meta,
+                    card_theme=str(sc.get("card_theme") or "paper")
+                )
+                img_provider = "pillow-story-card"
+            else:
+                img_prompt = str(sc.get("image_prompt") or "").strip()
+                enforced_prompt = f"{img_prompt}. {meta['style_hint']}"
+                print(f"[STEP 2/5] Adegan {idx + 1}/{len(scenes_raw)}: Render Kartun 2D Datar seragam + suara ({gemini_voice})...")
+                img_provider = generate_scene_image(enforced_prompt, img_path, meta, is_opening=(idx == 0))
+
             tts_provider, words = await synth_scene_voice(keys, narration, gemini_voice, edge_voices, aud_path)
             used_voice_label = tts_provider
-            dur = probe_duration(aud_path) + 0.30
-            print(f"   -> Adegan {idx + 1} selesai: gambar={img_provider}, suara={tts_provider}, durasi={dur:.1f} dtk")
+            dur = probe_duration(aud_path) + 0.22
+            print(f"   -> Adegan {idx + 1} selesai: visual={img_provider}, suara={tts_provider}, durasi={dur:.1f} dtk")
+
+            hl_raw = sc.get("highlight_words") or []
+            if isinstance(hl_raw, str):
+                hl_raw = [hl_raw]
+            hl_words = [str(x).strip() for x in hl_raw if str(x).strip()][:3]
 
             scenes_timing.append({
+                "visual_type": vtype,
                 "narration": narration,
+                "highlight_words": hl_words,
                 "image_path": img_path,
                 "audio_path": aud_path,
                 "words": words,
@@ -883,9 +1074,9 @@ async def produce_one_reel(db, repo, gh_token, release_id, keys, prodi_id, recen
             raise RuntimeError("Adegan valid setelah sintesis kurang dari 3.")
 
         if not hook_title:
-            hook_title = scenes_timing[0]["narration"][:62]
+            hook_title = scenes_timing[0]["narration"][:56]
 
-        print("[STEP 3/5] Merender video MP4 9:16 + judul hook pembuka + 1 subtitle bawah bersih via FFmpeg...")
+        print("[STEP 3/5] Merender video MP4 9:16 + judul hook pembuka + subtitle TikTok putih-kuning via FFmpeg...")
         out_mp4 = work_dir / f"{reel_id}.mp4"
         poster_jpg = work_dir / f"{reel_id}_poster.jpg"
         poster_jpg.write_bytes(scenes_timing[0]["image_path"].read_bytes())
@@ -935,7 +1126,7 @@ async def produce_one_reel(db, repo, gh_token, release_id, keys, prodi_id, recen
             "quiz": quiz,
             "status": "published" if auto_pub else "draft",
             "storage": "github-releases",
-            "seriesStyle": "lentiform-pixar-v25",
+            "seriesStyle": "lentiform-tiktok-2d-v30",
             "createdAt": datetime.now(timezone.utc).isoformat()
         }
 
